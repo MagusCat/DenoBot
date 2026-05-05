@@ -7,11 +7,15 @@ import (
 	"os/signal"
 	"syscall"
 
+	"dunobot/internal/bot/commands"
+
 	"github.com/bwmarrin/discordgo"
 )
 
 type Bot struct {
-	session *discordgo.Session
+	session        *discordgo.Session
+	commands       map[string]commands.Command
+	registeredCmds []*discordgo.ApplicationCommand
 }
 
 func New(token string) (*Bot, error) {
@@ -21,15 +25,20 @@ func New(token string) (*Bot, error) {
 	}
 
 	return &Bot{
-		session: dg,
+		session:  dg,
+		commands: make(map[string]commands.Command),
 	}, nil
+}
+
+func (b *Bot) RegisterCommand(cmd commands.Command) {
+	b.commands[cmd.Definition().Name] = cmd
 }
 
 func (b *Bot) Run() error {
 	b.session.AddHandler(b.ready)
-	b.session.AddHandler(b.messageCreate)
+	b.session.AddHandler(b.interactionCreate)
 
-	b.session.Identify.Intents = discordgo.IntentsGuildMessages | discordgo.IntentsDirectMessages | discordgo.IntentMessageContent
+	b.session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages
 
 	err := b.session.Open()
 	if err != nil {
@@ -37,13 +46,30 @@ func (b *Bot) Run() error {
 	}
 	defer b.session.Close()
 
-	log.Println("Bot is now running. Press CTRL-C to exit.")
+	log.Println("Bot is now running. Registering slash commands...")
+
+	for _, cmd := range b.commands {
+		registeredCmd, err := b.session.ApplicationCommandCreate(b.session.State.User.ID, "", cmd.Definition())
+		if err != nil {
+			log.Printf("Cannot create '%v' command: %v", cmd.Definition().Name, err)
+		} else {
+			b.registeredCmds = append(b.registeredCmds, registeredCmd)
+		}
+	}
 
 	sc := make(chan os.Signal, 1)
 	signal.Notify(sc, syscall.SIGINT, syscall.SIGTERM, os.Interrupt)
 	<-sc
 
-	log.Println("Bot is shutting down...")
+	log.Println("Bot is shutting down, cleaning up commands...")
+
+	for _, cmd := range b.registeredCmds {
+		err := b.session.ApplicationCommandDelete(b.session.State.User.ID, "", cmd.ID)
+		if err != nil {
+			log.Printf("Cannot delete '%v' command: %v", cmd.Name, err)
+		}
+	}
+
 	return nil
 }
 
@@ -51,15 +77,10 @@ func (b *Bot) ready(s *discordgo.Session, event *discordgo.Ready) {
 	log.Printf("Logged in as: %v#%v", s.State.User.Username, s.State.User.Discriminator)
 }
 
-func (b *Bot) messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
-	if m.Author.ID == s.State.User.ID {
-		return
-	}
-
-	if m.Content == "!ping" {
-		_, err := s.ChannelMessageSend(m.ChannelID, "Pong!")
-		if err != nil {
-			log.Printf("Error sending message: %v", err)
+func (b *Bot) interactionCreate(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if i.Type == discordgo.InteractionApplicationCommand {
+		if cmd, ok := b.commands[i.ApplicationCommandData().Name]; ok {
+			cmd.Handler(s, i)
 		}
 	}
 }

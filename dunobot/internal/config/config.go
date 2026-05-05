@@ -12,7 +12,11 @@ type Config struct {
 }
 
 func Load() (*Config, error) {
-	_ = godotenv.Load()
+	err := godotenv.Load("configs/.env")
+
+	if err != nil {
+		return nil, fmt.Errorf("error loading environment variables: %w", err)
+	}
 
 	token := os.Getenv("DISCORD_TOKEN")
 	if token == "" {
